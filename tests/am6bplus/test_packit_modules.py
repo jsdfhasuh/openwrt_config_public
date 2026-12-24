@@ -24,7 +24,8 @@ class TestPackitModules(unittest.TestCase):
         for name in set(module.MODULES) | module.REQUIRED_DRIVERS:
             if name != 'tun':
                 (self.modules / f'{name}.ko').touch()
-        (self.modules / 'brcmfmac.ko').write_bytes(b'parm=alternative_fw_path')
+        self.wifi = self.modules / 'brcmfmac.ko'
+        self.wifi.write_bytes(b'\0parmtype=alternative_fw_path:string\0')
         (self.modules / 'modules.builtin').write_text('kernel/drivers/net/tun.ko\n')
         self.firmware = self.root / 'lib/firmware/rtl_nic/rtl8153b-2.fw'
         self.firmware.parent.mkdir(parents=True)
@@ -81,13 +82,38 @@ class TestPackitModules(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'Duplicate adaptation'):
             self.configure()
 
+    def test_packit_flat_symlink_and_nested_wifi_are_one_driver(self):
+        driver = self.modules / 'kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko'
+        driver.parent.mkdir(parents=True)
+        self.wifi.rename(driver)
+        self.wifi.symlink_to(driver.relative_to(self.modules))
+        self.configure()
+        self.assertTrue(self.wifi.samefile(driver))
+        self.depmod.assert_called_once()
+
+    def test_distinct_wifi_modules_are_rejected(self):
+        other = self.modules / 'kernel/brcmfmac.ko'
+        other.parent.mkdir()
+        other.write_bytes(self.wifi.read_bytes())
+        with self.assertRaisesRegex(SystemExit, 'brcmfmac'):
+            self.configure()
+        self.assert_original_autoload()
+
+    def test_external_wifi_symlink_is_rejected(self):
+        outside = self.root / 'brcmfmac.ko'
+        self.wifi.rename(outside)
+        self.wifi.symlink_to(outside)
+        with self.assertRaisesRegex(SystemExit, 'brcmfmac'):
+            self.configure()
+        self.assert_original_autoload()
+
     def test_incompatible_wifi_module_or_bluetooth_firmware_rejected(self):
         self.hcd.write_bytes(b'wrong-revision')
         with self.assertRaisesRegex(SystemExit, 'BCM4362A2'):
             self.configure()
         self.assert_original_autoload()
         self.hcd.write_bytes(b'bluetooth-fixture')
-        (self.modules / 'brcmfmac.ko').write_bytes(b'stock module without override')
+        self.wifi.write_bytes(b'stock module without override')
         with self.assertRaisesRegex(SystemExit, 'alternative_fw_path'):
             self.configure()
         self.assert_original_autoload()

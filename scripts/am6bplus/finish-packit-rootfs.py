@@ -58,9 +58,13 @@ def configure_modules(root, kernel, lock):
     require(bluetooth.is_file() and not bluetooth.is_symlink() and
             hashlib.sha256(bluetooth.read_bytes()).hexdigest() == lock['bluetooth_hcd_sha256'],
             'BCM4362A2 Bluetooth firmware missing or changed.')
-    # The A2 installer selects an independent directory, leaving stock firmware intact.
-    wifi = list(modules.rglob('brcmfmac.ko'))
-    require(len(wifi) == 1 and b'alternative_fw_path' in wifi[0].read_bytes(),
+    # packit creates a flat symlink to each nested .ko. Count the driver only once.
+    wifi = {path.resolve() for path in modules.rglob('brcmfmac.ko')}
+    require(len(wifi) == 1, f'Expected one distinct brcmfmac module, found {len(wifi)}.')
+    driver = wifi.pop()
+    require(driver.is_relative_to(modules.resolve()) and driver.name == 'brcmfmac.ko' and driver.is_file(),
+            'Expected a regular brcmfmac module inside the matched module tree.')
+    require(b'parmtype=alternative_fw_path:string\0' in driver.read_bytes(),
             'Expected brcmfmac module with alternative_fw_path support.')
     for directory in ['modules.d', 'modules-boot.d']:
         path = root / 'etc' / directory
