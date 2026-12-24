@@ -127,7 +127,7 @@ init_work_env
     text = exact(text, '\nFDT=/dtb/amlogic/meson-g12b-gtking-pro.dtb\n',
                  '\n#FDT=/dtb/amlogic/meson-g12b-gtking-pro.dtb\n')
     text = exact(text, '#FDT=/dev/amlogic/meson-g12b-ugoos-am6.dtb',
-                 'FDT=/dtb/amlogic/meson-g12b-ugoos-am6.dtb')
+                 'FDT=/dtb/amlogic/meson-g12b-ugoos-am6-plus.dtb')
     text = exact(text, SKIPPED_CALLS, '''# Keep upstream layout/extraction/fstab/snapshots. Omit legacy application,
 # opkg, fixed-password, first-run partitioning and internal-storage tooling.
 create_fstab_config
@@ -168,6 +168,8 @@ def main():
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
     validator.validate(rootfs)
+    # Manual repacks must also contain this revision's userspace and LAN hook.
+    subprocess.run([sys.executable, str(HERE / 'verify-rootfs-tools.py'), str(rootfs)], check=True)
     with tarfile.open(rootfs, 'r:gz') as archive:
         candidates = [m for m in archive if m.name.lstrip('./') == 'etc/openwrt_release']
         require(len(candidates) == 1 and candidates[0].isfile(), 'Missing or invalid OpenWrt release metadata.')

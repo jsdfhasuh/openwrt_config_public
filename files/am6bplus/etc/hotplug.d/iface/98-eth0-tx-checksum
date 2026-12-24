@@ -1,0 +1,12 @@
+#!/bin/sh
+case "$ACTION:$INTERFACE" in
+    ifup:lan|ifupdate:lan)
+        if /usr/bin/python3 -B /usr/libexec/eth0-tx-checksum.py software >/dev/null; then
+            if [ "$ACTION" = ifup ]; then
+                logger -t eth0-tx-checksum "verified software TX checksums on eth0"
+            fi
+        else
+            logger -t eth0-tx-checksum "failed to apply LAN software TX checksum"
+        fi
+        ;;
+esac

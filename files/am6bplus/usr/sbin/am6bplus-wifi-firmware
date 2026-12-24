@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+"""Install the matched BCM43752 A2 files on an AM6B Plus, without reloading drivers."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+SOURCE = 'https://raw.githubusercontent.com/CoreELEC/brcmfmac_sdio-firmware-aml'
+NAMES = {
+    'fw_bcm43752a2_ag.bin': 'brcmfmac43752-sdio.bin',
+    'nvram_ap6275s.txt': 'brcmfmac43752-sdio.txt',
+    'clm_bcm43752a2_ag.blob': 'brcmfmac43752-sdio.clm_blob',
+}
+
+
+def check_board(root):
+    compatible = (root / 'sys/firmware/devicetree/base/compatible').read_bytes().split(b'\0')
+    devices = (root / 'sys/bus/sdio/devices').glob('*/uevent')
+    if b'ugoos,am6-plus' not in compatible or not any(
+            'SDIO_ID=02D0:AAE8' in dev.read_text().splitlines() for dev in devices):
+        raise SystemExit('Expected Ugoos AM6 Plus with SDIO 02D0:AAE8.')
+
+
+def firmware(spec, source_dir):
+    result = {}
+    for name, target in NAMES.items():
+        if source_dir is None:
+            url = f"{SOURCE}/{spec['commit']}/firmware/brcm/{name}"
+            data = subprocess.check_output([
+                'curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                '--max-time', '60', '--max-filesize', '2097152', url])
+        else:
+            path = source_dir / name
+            data = (path if path.is_file() else source_dir / target).read_bytes()
+        if hashlib.sha256(data).hexdigest() != spec['files'][name]:
+            raise SystemExit(f'Firmware checksum mismatch: {name}')
+        result[target] = data
+    return result
+
+
+def install(root, spec, source_dir=None, check=False):
+    check_board(root)
+    folder = 'am6bplus-bcm43752a2-' + spec['commit'][:7]
+    brcm = root / 'lib/firmware' / folder / 'brcm'
+    data = firmware(spec, brcm if check else source_dir)
+    files = {brcm / name: payload for name, payload in data.items()}
+    setting = f'brcmfmac alternative_fw_path={folder}\n'.encode()
+    files[root / 'etc/modprobe.d/am6bplus-wifi.conf'] = b'options ' + setting
+    files[root / 'etc/modules.d/31-am6bplus-wifi'] = setting
+
+    # Verify the entire set before writing. Publish the boot entry last.
+    missing = []
+    for path, payload in files.items():
+        if path.is_symlink() or (path.exists() and path.read_bytes() != payload):
+            raise SystemExit(f'Refusing to replace existing file: {path}')
+        if not path.exists():
+            missing.append(path)
+    if check and missing:
+        raise SystemExit(f'Missing file: {missing[0]}')
+    for path in missing:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+            temp = Path(staging) / path.name
+            temp.write_bytes(files[path])
+            temp.chmod(0o644)
+            os.link(temp, path)  # Atomic, never overwrite an existing destination.
+    return len(missing)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check', action='store_true', help='verify installed files without changes')
+    mode.add_argument('--from-dir', type=Path, help='import the three original or installed files offline')
+    mode.add_argument('--download', action='store_true', help='fetch the pinned CoreELEC files over HTTPS')
+    args = parser.parse_args()
+    try:
+        spec = json.loads(Path('/etc/am6bplus/assets.lock.json').read_text())['wifi_on_device']
+        changed = install(Path('/'), spec, args.from_dir, args.check)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(f'Wi-Fi firmware operation failed: {exc}') from exc
+    print(f'BCM43752 A2 files verified. New files: {changed}. No driver or network restart.')
+    if changed:
+        print('Takes effect at next boot. Configure Wi-Fi and its password separately in LuCI.')
+
+
+if __name__ == '__main__':
+    main()

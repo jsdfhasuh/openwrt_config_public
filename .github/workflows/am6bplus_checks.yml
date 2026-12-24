@@ -32,10 +32,34 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate source, package and rootfs contracts
-        run: python3 -m unittest discover -s tests/am6bplus -v
+        run: python3 -B -m unittest discover -s tests/am6bplus -v
       - name: Validate temperature rendering and read-only permissions
         run: node tests/am6bplus/test_temperature.cjs
       - name: Validate live installer shell syntax
         run: |
           sh -n scripts/am6bplus/install-temperature.sh
           sh -n scripts/am6bplus/install-v2dat.sh
+          sh -n files/am6bplus/etc/hotplug.d/iface/98-eth0-tx-checksum
+      - name: Test SD packaging against the pinned upstream scripts
+        run: |
+          pin=$(python3 -c 'import json; print(json.load(open("scripts/am6bplus/assets.lock.json"))["packit_commit"])')
+          upstream=$(mktemp -d)
+          for file in mk_s922x_gtking.sh public_funcs make.env; do
+            curl -fsSL --retry 3 --proto '=https' "https://raw.githubusercontent.com/unifreq/openwrt_packit/$pin/$file" -o "$upstream/$file"
+          done
+          python3 -B scripts/am6bplus/test-packit.py "$upstream"
+
+  defconfig:
+    if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[build-am6bplus]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify selected packages against pinned OpenWrt and feeds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison gawk gettext \
+            libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev
+          python3 -B scripts/am6bplus/prepare-source.py --config-only "$RUNNER_TEMP/am6bplus-config"

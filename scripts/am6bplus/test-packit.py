@@ -62,7 +62,7 @@ am6_cleanup_owned || exit 1
             (temporary / 'tgt_boot').mkdir()
             script = r'''
 source "$1"
-WORK_DIR=$2
+WORK_DIR=$(cd -- "$2" && pwd) || exit 98
 TEMP_DIR=$WORK_DIR/tmp.fixture
 TGT_ROOT=$TEMP_DIR/tgt_root
 TGT_BOOT=$TEMP_DIR/tgt_boot
@@ -167,7 +167,8 @@ class PinnedUpstreamTests(unittest.TestCase):
 
     def test_board_boot_and_native_btrfs_layout(self):
         self.assertIn('SKIP_MB=4\nBOOT_MB=384\nROOTFS_MB=3072', self.entry)
-        self.assertIn('\nFDT=/dtb/amlogic/meson-g12b-ugoos-am6.dtb\n', self.entry)
+        self.assertEqual([line for line in self.entry.splitlines() if line.startswith('FDT=')],
+                         ['FDT=/dtb/amlogic/meson-g12b-ugoos-am6-plus.dtb'])
         self.assertNotIn('\nFDT=/dtb/amlogic/meson-g12b-gtking-pro.dtb\n', self.entry)
         self.assertIn('rootfstype=btrfs', self.entry)
         self.assertIn('btrfs subvolume create "$TGT_ROOT/etc" || exit 1', self.entry)

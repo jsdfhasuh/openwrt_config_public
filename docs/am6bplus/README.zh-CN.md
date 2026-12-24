@@ -1,5 +1,7 @@
 # AM6B Plus：OpenWrt 25.12.5 两阶段 Actions
 
+**2026-12-24 更新**　新卡请从第一阶段重新构建。此次同时改了用户空间和 SD 打包，旧 rootfs 缺少网口脚本、无线工具和 zram 服务。已在用的卡不会自动变化。先看[实机经验、无线固件安装和验收](RUNTIME.zh-CN.md)。
+
 ## 两条工作流
 
 1. `AM6B Plus - Build ARM64 rootfs 25.12.5`：从锁定的官方源码和 feeds 构建 `armsr/armv8` 用户态 rootfs。
@@ -12,13 +14,13 @@
 - Actions 页面选第一条 → Run workflow → 选择并行任务数（建议 2）→ 运行。
 - 第一条在同仓库 main 分支成功后，第二条自动接续打包。PR/fork 的产物不会进入这条自动路径。
 - 若仅需重新打包，在第二条 Run workflow 填入成功 rootfs 的数字 run ID。不能填 artifact ID，也不会模糊选择“最新”产物。
-- 手动入口需要工作流存在于默认分支。普通提交不会自动编译；仅 main 上影响列出的 ARM 文件、且提交信息含 `[build-am6bplus]` 时，第一条会自动运行。本次首次触发使用这一方式。
+- 普通 ARM 配置提交只运行回归检查。main 上涉及指定 ARM 文件且提交信息含 `[build-am6bplus]` 时才会自动启动完整构建。
 - 第一条 artifact 名为 `am6bplus-rootfs-运行ID-尝试次数`；第二条为 `am6bplus-packit-运行ID-尝试次数`。镜像、日志、完整配置、来源、补丁和 SHA256 都随产物保留 14 天，不自动发 Release。
 - 失败不自动重编到绿，日志会尽可能保留。云 runner 空间不足会停止，不清空其他目录。
 
 第二条校验 source workflow、仓库、main、事件、成功终态、run ID、attempt、head SHA、artifact ID、rootfs/config/锁文件摘要。打包脚本检出本次工作流的可信 main 提交；rootfs 原提交与打包提交分别记录，源锁文件必须一致，避免把其他运行或版本的产物混用。
 
-## 配置以当前 x86 应用需求为准
+## 从 x86 迁移到 ARM64 的应用与板级配置
 
 参考用户仓库 `a475f7a2214da748ca229fcd4bb9fb6a81a32964` 的 x86.config。全部 472 个选中条目的迁移处理见 `x86-package-migration.csv`。
 
@@ -37,7 +39,8 @@
 ## 上游 packit 的必要适配
 
 - 固定源码、boot/kernel/modules/DTB/firmware，摘要不符停止，不拉浮动内核。
-- 将默认 GT-King Pro DTB 改为 AM6 对应 `/dtb/amlogic/meson-g12b-ugoos-am6.dtb`，不用原错误 `/dev` 注释路径。
+- 启动文件只允许一个生效的 `FDT=/dtb/amlogic/meson-g12b-ugoos-am6-plus.dtb`，使用 Flippy 原包的 Plus 设备树并校验 SHA256。未带入音频试验设备树或网口试验内核。
+- 检查板载 Wi-Fi、蓝牙、USB 声卡和压缩交换内存所需的内核选项、模块与蓝牙固件。板载 LAN 默认采用软件发送校验。Wi-Fi 专用固件需要用户在新卡上单独导入。
 - 调用上游实际镜像、分区、文件系统、解包、fstab/快照函数；构建机 loop 和挂载只管理本次创建的资源，禁止全局 losetup -D。
 - 不注入原 first_run 自动分区/格式化、不提供 eMMC 安装/在线升级/备份命令，不写 raw FIP。
 - 跳过固定密码、应用强制改写以及依赖旧 opkg 数据库的非必要注入，不伪建 opkg 数据库；以实际 APK/rootfs 文件检查作为准入。
@@ -56,14 +59,14 @@
 
 OpenClash、mosdns、DDNS、AdGuard Home、UPnP、banIP、Docker/containerd、Samba、FTP、ttyd 初始禁止自启动，先配置后启用。不自动迁移旧密码、订阅、网络或防火墙。
 
-构建成功只证明产物生成；不能代替真实盒子的启动、网络、温控、Wi-Fi、容器、应用和恢复测试。2026-10-18 的有限实机结果见 RUNTIME.zh-CN.md；不自动推广到每个新镜像。构建/打包真实结果以对应 GitHub Actions 与产物 STATUS/manifest 为准。
+历史实机结果与新卡验收步骤见 [RUNTIME.zh-CN.md](RUNTIME.zh-CN.md)。构建和打包以对应 GitHub Actions 与产物 STATUS/manifest 为准。每张新卡仍要单独验证启动、网络、温控、Wi-Fi、容器和备份恢复。
 
 
 ### 只修复打包而复用成功 rootfs
 
 打包 Action 使用本次可信 main 工作流提交中的打包代码，源 rootfs 仍固定到输入的
 成功 run/attempt/artifact/原配置 SHA；两个提交号分别记录，源锁文件必须一致。
-手动运行打包 Action 并输入成功 rootfs 的 run ID，无需重编所有软件。
+仅当用户空间文件、软件包、来源锁和内置工具仍与当前版本兼容时，才能输入成功 rootfs 的 run ID 单独打包。打包前会重新校验 rootfs 内容。
 也支持 main 上涉及打包脚本的提交中显式写入 `[pack-am6bplus:数字runID]`，
 触发一次只打包运行。普通 push 不打包；失败、PR、外部仓库或非 main rootfs 拒绝。
 
@@ -91,8 +94,7 @@ Home Assistant、USB/蓝牙透传和长期容器稳定性仍需单独验收；�
 ### OpenClash Smart ARM64 内核
 
 按用户指定的 OpenClash Smart 分支，替换此前内置的 Mihomo v1.19.32，
-统一安装在 `/etc/openclash/core/clash_meta`。实际 ARM64 tar 包来自固定 core 提交
-`e18b3dfd13ae0eed92c6f0c05b6303923d1e765f`，压缩包与 ELF 二进制均锁 SHA256。
+统一安装在 `/etc/openclash/core/clash_meta`。每次构建都会记录所用的 core 提交及压缩包与 ELF 二进制 SHA256。
 不会安装 amd64-v3 包，不执行下载的内核；只验证 ELF64 AArch64 和权限。
 OpenClash 类型设置为 Smart，但服务仍关闭，也没有订阅、代理规则或网络修改。
 锁文件保留 previous_mihomo 历史信息供回退；该旧内核不再同时安装。
@@ -116,10 +118,10 @@ SHA256用于完整性校验，不等于数字签名或实机兼容性保证。
 
 2026-10-18 实机验证：旧镜像插卡后 USB 可枚举，但未绑定驱动；手动 `modprobe r8152`
 后固件加载成功并生成 `eth1`。后续该设备已验证重启后识别、千兆全双工协商和实际出网；未验证长期稳定性或满速吞吐。
-此修复位于打包阶段，可以复用已有成功 rootfs 重新打包，无需重编应用。
+单独的 `r8152` 修复位于打包阶段。本次同时更新了根文件系统，需要重新构建。
 不会自动把 USB 网口加入 LAN/WAN，也不会重启设备或执行 SD 扩容。
 
-### 温度显示与迁移补齐
+### 设备复用与迁移
 
-温度组件、v2dat、WoL、FTP/Python 依赖及私有配置迁移边界见 [实机改动与复用](RUNTIME.zh-CN.md)。
+有线校验、无线固件、蓝牙、USB 音频、zram、温度组件、v2dat、WoL 和私有配置迁移边界见 [实机改动与复用](RUNTIME.zh-CN.md)。
 公开仓库只保存可复用代码和步骤，不保存现用密码、密钥、订阅、备份或运行日志。

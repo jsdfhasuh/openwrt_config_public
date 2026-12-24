@@ -43,8 +43,10 @@ class TestConfiguration(unittest.TestCase):
         self.assertIn('PKG_BUILD_DEPENDS:=golang/host', recipe)
         seed = (ROOT / 'configs/am6bplus/seed.config').read_text()
         for package in ('v2dat', 'vsftpd', 'luci-app-wol', 'luci-i18n-wol-zh-cn',
-                        'python3-requests', 'python3-yaml'):
+                        'python3-requests', 'python3-yaml', 'ethtool', 'zram-swap',
+                        'wifi-scripts', 'ucode-mod-digest'):
             self.assertIn('CONFIG_PACKAGE_' + package + '=y\n', seed)
+        self.assertIn('CONFIG_WIFI_SCRIPTS_UCODE=y\n', seed)
         prepare = (ROOT / 'scripts/am6bplus/prepare-source.py').read_text()
         self.assertIn("REPO / 'packages/am6bplus/v2dat'", prepare)
         self.assertIn("REPO / 'files/am6bplus'", prepare)

@@ -2,8 +2,17 @@
   "schema": 1,
   "packit_commit": "a46b4f5d201ab99eba0ddc7c2e7cd67412fc3d5c",
   "kernel_release": "6.6.124-flippy-94+",
-  "dtb": "meson-g12b-ugoos-am6.dtb",
-  "model_evidence": "https://github.com/unifreq/openwrt_packit/blob/a46b4f5d201ab99eba0ddc7c2e7cd67412fc3d5c/files/amlogic_model_database.txt#L53",
+  "dtb": "meson-g12b-ugoos-am6-plus.dtb",
+  "dtb_sha256": "624d4458e7ec15b6857e449aad4a4611ec17bddbc9a726233bfee538f4da30c2",
+  "bluetooth_hcd_sha256": "9b81041e34b269463de1677ab5e7153a9e3f0cdcdd281db3ad5fd798f04618a8",
+  "wifi_on_device": {
+    "commit": "cc05b0e463ce966d1ccf0230cffa50f7f4dd3376",
+    "files": {
+      "fw_bcm43752a2_ag.bin": "0b293da0924cf8067ffe315c2492fd1c22691b5ad35390a4b4f5c5e616273ab4",
+      "nvram_ap6275s.txt": "ab64d00e82fd074d5c1209937243ab47d9218158a78fca4c2ae6d6a04bf73ea5",
+      "clm_bcm43752a2_ag.blob": "fc0bed644e599e622600431e7e3a11b5816dc7981f1a747c657475a3a761fabf"
+    }
+  },
   "experimental": true,
   "assets": [
     {

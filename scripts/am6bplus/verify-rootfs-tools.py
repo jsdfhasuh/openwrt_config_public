@@ -12,6 +12,7 @@ REQUIRED_TOOLS = (
     'usr/bin/pip3', 'usr/bin/python3', 'usr/bin/btrfs', 'usr/bin/docker',
     'usr/bin/dockerd', 'etc/init.d/dockerd', 'usr/bin/v2dat',
     'usr/sbin/vsftpd', 'etc/init.d/vsftpd',
+    'usr/sbin/ethtool', 'etc/init.d/zram', 'usr/share/ucode/wifi/common.uc',
     'www/luci-static/resources/view/wol.js',
 )
 PYTHON_MODULES = ('pip', 'requests', 'yaml')
@@ -43,6 +44,8 @@ def verify(filename):
             entry = entries.get(target)
             if entry is None or not entry.isfile() or archive.extractfile(entry).read() != source.read_bytes():
                 raise ValueError(f'Missing or changed runtime overlay: {target}')
+            if target == 'usr/sbin/am6bplus-wifi-firmware' and entry.mode & 0o111 != 0o111:
+                raise ValueError('Wi-Fi firmware helper is not executable')
         v2dat = entries['usr/bin/v2dat']
         if not v2dat.isfile() or v2dat.mode & 0o111 != 0o111:
             raise ValueError('v2dat is not a regular executable')
@@ -61,7 +64,7 @@ def verify(filename):
         for module in PYTHON_MODULES:
             if not any(f'/site-packages/{module}/__init__.py' in name for name in entries):
                 raise ValueError(f'Missing {module} Python module')
-    print('Runtime tools, ARM64 v2dat/core, temperature overlay and SD helper verified; no execution.')
+    print('Runtime tools, ARM64 v2dat/core, board overlays and SD helper verified; no execution.')
 
 if __name__ == '__main__':
     verify(sys.argv[1])

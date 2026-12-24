@@ -63,13 +63,15 @@ def install_core(spec, output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('build_dir', type=pathlib.Path)
+    parser.add_argument('--config-only', action='store_true', help='verify the expanded seed without preparing an image')
     args = parser.parse_args()
     lock = json.loads(LOCK.read_text())
     build = args.build_dir.resolve()
-    resolver_spec = importlib.util.spec_from_file_location('smart_resolver', REPO / 'scripts/am6bplus/resolve-smart-core.py')
-    resolver = importlib.util.module_from_spec(resolver_spec)
-    resolver_spec.loader.exec_module(resolver)
-    resolved_core = resolver.resolve(os.environ.get('OPENCLASH_CORE_COMMIT', ''))
+    if not args.config_only:
+        resolver_spec = importlib.util.spec_from_file_location('smart_resolver', REPO / 'scripts/am6bplus/resolve-smart-core.py')
+        resolver = importlib.util.module_from_spec(resolver_spec)
+        resolver_spec.loader.exec_module(resolver)
+        resolved_core = resolver.resolve(os.environ.get('OPENCLASH_CORE_COMMIT', ''))
     checkout(lock['openwrt'], build)
     # defconfig runs host prerequisites non-interactively; repeat after feeds install.
     shutil.copyfile(REPO / 'configs/am6bplus/seed.config', build / '.config')
@@ -86,9 +88,14 @@ def main():
         checkout(spec, build / 'package' / 'am6bplus' / name)
     shutil.copytree(REPO / 'packages/am6bplus/v2dat', build / 'package/am6bplus/v2dat')
     shutil.copyfile(REPO / 'configs/am6bplus/seed.config', build / '.config')
+    run('make', 'defconfig', cwd=build)
+    run('python3', str(REPO / 'scripts/am6bplus/verify-config.py'), str(build / '.config'))
+    if args.config_only:
+        return
     # Dedicated overlay. No inherited credentials, disk formatting or x86 core.
     overlay = build / 'files'
     shutil.copytree(REPO / 'files/am6bplus', overlay, dirs_exist_ok=True)
+    (overlay / 'usr/sbin/am6bplus-wifi-firmware').chmod(0o755)
     resolved_core['binary_sha256'] = install_core(resolved_core, overlay / 'etc/openclash/core/clash_meta')
     (build / 'resolved-core.json').write_text(json.dumps(resolved_core, indent=2) + '\n')
     grow = overlay / 'usr/sbin/am6bplus-grow-sd'
@@ -109,11 +116,13 @@ uci -q set openclash.config.enable='0'
 uci -q set openclash.config.smart_enable='1'
 uci -q set openclash.config.core_type='Smart'
 uci -q commit openclash
+# Apply before the stock zram-swap service starts. Keep any explicit user values.
+uci -q get 'system.@system[0].zram_size_mb' >/dev/null || uci set 'system.@system[0].zram_size_mb=512' || exit 1
+uci -q get 'system.@system[0].zram_comp_algo' >/dev/null || uci set 'system.@system[0].zram_comp_algo=lz4' || exit 1
+uci commit system || exit 1
 exit 0
 ''')
     defaults.chmod(0o755)
-    run('make', 'defconfig', cwd=build)
-    run('python3', str(REPO / 'scripts/am6bplus/verify-config.py'), str(build / '.config'))
     manifest = {'sources': lock, 'resolved_openclash_core': resolved_core, 'nft_qos_policy': 'omitted-by-user-decision-2026-10-12',
                 'nft_qos_included': False, 'hardware_validation': 'NOT_RUN',
                 'phase': 'source-preparation-before-firmware-build'}

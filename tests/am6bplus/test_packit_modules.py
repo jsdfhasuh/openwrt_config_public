@@ -1,4 +1,6 @@
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,13 +20,19 @@ class TestPackitModules(unittest.TestCase):
         self.kernel = '6.6.124-flippy-94+'
         self.modules = self.root / 'lib/modules' / self.kernel
         self.modules.mkdir(parents=True)
-        for name in module.MODULES:
+        self.lock = json.loads((ROOT / 'scripts/am6bplus/assets.lock.json').read_text())
+        for name in set(module.MODULES) | module.REQUIRED_DRIVERS:
             if name != 'tun':
                 (self.modules / f'{name}.ko').touch()
+        (self.modules / 'brcmfmac.ko').write_bytes(b'parm=alternative_fw_path')
         (self.modules / 'modules.builtin').write_text('kernel/drivers/net/tun.ko\n')
         self.firmware = self.root / 'lib/firmware/rtl_nic/rtl8153b-2.fw'
         self.firmware.parent.mkdir(parents=True)
         self.firmware.write_bytes(b'firmware-fixture')
+        self.hcd = self.root / 'lib/firmware/brcm/BCM4362A2.hcd'
+        self.hcd.parent.mkdir()
+        self.hcd.write_bytes(b'bluetooth-fixture')
+        self.lock['bluetooth_hcd_sha256'] = hashlib.sha256(self.hcd.read_bytes()).hexdigest()
         for name in ['modules.d', 'modules-boot.d']:
             directory = self.root / 'etc' / name
             directory.mkdir(parents=True)
@@ -33,10 +41,15 @@ class TestPackitModules(unittest.TestCase):
         self.depmod = patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_r8152_is_in_generated_boot_list(self):
-        module.configure_modules(self.root, self.kernel)
+    def configure(self):
+        module.configure_modules(self.root, self.kernel, self.lock)
+
+    def test_boot_loads_board_peripherals_and_defers_wifi(self):
+        self.configure()
         lines = (self.root / 'etc/modules.d/20-am6bplus').read_text().splitlines()
-        self.assertEqual(lines.count('r8152'), 1)
+        for name in ['r8152', 'hci_uart', 'snd_usb_audio', 'zram']:
+            self.assertEqual(lines.count(name), 1)
+        self.assertNotIn('brcmfmac', lines)
         self.assertIn('tun', lines)
         self.assertIn('USB_RTL8152', module.REQUIRED)
         for name in ['modules.d', 'modules-boot.d']:
@@ -48,25 +61,53 @@ class TestPackitModules(unittest.TestCase):
     def test_missing_driver_fails_before_replacing_autoload(self):
         (self.modules / 'r8152.ko').unlink()
         with self.assertRaisesRegex(SystemExit, 'Missing selected modules:.*r8152'):
-            module.configure_modules(self.root, self.kernel)
+            self.configure()
         self.assert_original_autoload()
 
     def test_missing_firmware_fails_before_replacing_autoload(self):
         self.firmware.unlink()
         with self.assertRaisesRegex(SystemExit, 'RTL8153B firmware missing'):
-            module.configure_modules(self.root, self.kernel)
+            self.configure()
         self.assert_original_autoload()
 
     def test_builtin_r8152_is_supported(self):
         (self.modules / 'r8152.ko').unlink()
         (self.modules / 'modules.builtin').write_text('kernel/drivers/net/tun.ko\nkernel/drivers/net/usb/r8152.ko\n')
-        module.configure_modules(self.root, self.kernel)
+        self.configure()
         self.assertIn('r8152', (self.root / 'etc/modules.d/20-am6bplus').read_text().splitlines())
 
     def test_repeated_adaptation_is_rejected(self):
-        module.configure_modules(self.root, self.kernel)
+        self.configure()
         with self.assertRaisesRegex(SystemExit, 'Duplicate adaptation'):
-            module.configure_modules(self.root, self.kernel)
+            self.configure()
+
+    def test_incompatible_wifi_module_or_bluetooth_firmware_rejected(self):
+        self.hcd.write_bytes(b'wrong-revision')
+        with self.assertRaisesRegex(SystemExit, 'BCM4362A2'):
+            self.configure()
+        self.assert_original_autoload()
+        self.hcd.write_bytes(b'bluetooth-fixture')
+        (self.modules / 'brcmfmac.ko').write_bytes(b'stock module without override')
+        with self.assertRaisesRegex(SystemExit, 'alternative_fw_path'):
+            self.configure()
+        self.assert_original_autoload()
+
+    def test_only_pinned_am6_plus_boot_tree(self):
+        boot = self.root / 'boot'
+        dtb = boot / 'dtb/amlogic/meson-g12b-ugoos-am6-plus.dtb'
+        dtb.parent.mkdir(parents=True)
+        dtb.write_bytes(b'am6-plus')
+        self.lock['dtb_sha256'] = hashlib.sha256(dtb.read_bytes()).hexdigest()
+        active = 'FDT=/dtb/amlogic/' + dtb.name + '\n'
+        for invalid in ['#' + active, active + active, active.replace('-plus', '')]:
+            (boot / 'uEnv.txt').write_text(invalid)
+            with self.assertRaisesRegex(SystemExit, 'exactly one'):
+                module.verify_board(boot, self.lock)
+        (boot / 'uEnv.txt').write_text('#FDT=unrelated\n' + active)
+        module.verify_board(boot, self.lock)
+        dtb.write_bytes(b'trial-kernel-dtb')
+        with self.assertRaisesRegex(SystemExit, 'checksum'):
+            module.verify_board(boot, self.lock)
 
     def assert_original_autoload(self):
         for name in ['modules.d', 'modules-boot.d']:

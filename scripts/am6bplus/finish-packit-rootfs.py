@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host-side APK adaptation after upstream packit extraction, without target execution."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,18 +14,22 @@ phy_meson_g12a_usb2 phy_meson_g12a_usb3_pcie xhci_hcd xhci_plat_hcd dwc3 dwc3_me
 br_netfilter bridge veth tun nf_tables nft_chain_nat nft_masq nft_redir nft_reject_inet
 nft_fib_inet nft_ct nft_tproxy nft_socket inet_diag xt_TPROXY ip_tables iptable_filter
 iptable_nat xt_MASQUERADE xt_addrtype xt_conntrack
-ip6_tables ip6table_filter ip6table_nat xt_nat xt_physdev ip_vs ip_vs_rr xt_ipvs'''.split()
+ip6_tables ip6table_filter ip6table_nat xt_nat xt_physdev ip_vs ip_vs_rr xt_ipvs
+zram hci_uart snd_usb_audio'''.split()
+REQUIRED_DRIVERS = {'btbcm', 'brcmfmac', 'cfg80211'}
 REQUIRED_BUILTIN = '''CGROUPS MEMCG CGROUP_PIDS CGROUP_DEVICE CGROUP_CPUACCT
 CFS_BANDWIDTH USER_NS POSIX_MQUEUE NAMESPACES NET_NS PID_NS IPC_NS UTS_NS
 SECCOMP SECCOMP_FILTER OVERLAY_FS BTRFS_FS
-CPUSETS BLK_CGROUP CGROUP_FREEZER CGROUP_SCHED CGROUP_BPF BPF_SYSCALL'''.split()
+CPUSETS BLK_CGROUP CGROUP_FREEZER CGROUP_SCHED CGROUP_BPF BPF_SYSCALL
+SWAP BT_HCIUART_BCM BT_HCIUART_SERDEV BRCMFMAC_SDIO'''.split()
 REQUIRED = '''USB_RTL8152 VETH BRIDGE BRIDGE_NETFILTER TUN NF_CONNTRACK NF_NAT NF_TABLES
 NFT_CT NFT_MASQ NFT_REDIR NFT_REJECT NFT_REJECT_INET NFT_FIB_INET NFT_LOG NFT_NAT
 NFT_TPROXY NFT_SOCKET INET_DIAG NETFILTER_XT_TARGET_TPROXY IP_NF_IPTABLES
 IP_NF_FILTER IP_NF_NAT IP6_NF_IPTABLES NETFILTER_XT_MATCH_ADDRTYPE
 NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_TARGET_MASQUERADE
 IP6_NF_FILTER IP6_NF_NAT NETFILTER_XT_NAT NETFILTER_XT_MATCH_PHYSDEV
-IP_VS IP_VS_IPV6 IP_VS_RR NETFILTER_XT_MATCH_IPVS'''.split()
+IP_VS IP_VS_IPV6 IP_VS_RR NETFILTER_XT_MATCH_IPVS
+ZRAM BT_BCM BT_HCIUART SND_USB_AUDIO BRCMFMAC'''.split()
 
 
 def require(condition, message):
@@ -32,13 +37,31 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def configure_modules(root, kernel):
+def verify_board(boot, lock):
+    dtb = lock['dtb']
+    active = [line.strip() for line in (boot / 'uEnv.txt').read_text().splitlines()
+              if line.strip().startswith('FDT=')]
+    require(active == [f'FDT=/dtb/amlogic/{dtb}'], 'Expected exactly one active AM6 Plus DTB.')
+    data = (boot / 'dtb/amlogic' / dtb).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == lock['dtb_sha256'], 'AM6 Plus DTB checksum mismatch.')
+
+
+def configure_modules(root, kernel, lock):
     modules = root / 'lib/modules' / kernel
     require(modules.is_dir(), 'Matched kernel modules missing.')
     available = {p.stem.replace('-', '_') for p in modules.rglob('*.ko')}
     available |= {Path(p).stem.replace('-', '_') for p in (modules / 'modules.builtin').read_text().splitlines()}
-    require(set(MODULES) <= available, 'Missing selected modules: ' + str(set(MODULES) - available))
+    missing = (set(MODULES) | REQUIRED_DRIVERS) - available
+    require(not missing, 'Missing selected modules: ' + str(missing))
     require((root / 'lib/firmware/rtl_nic/rtl8153b-2.fw').is_file(), 'RTL8153B firmware missing.')
+    bluetooth = root / 'lib/firmware/brcm/BCM4362A2.hcd'
+    require(bluetooth.is_file() and not bluetooth.is_symlink() and
+            hashlib.sha256(bluetooth.read_bytes()).hexdigest() == lock['bluetooth_hcd_sha256'],
+            'BCM4362A2 Bluetooth firmware missing or changed.')
+    # The A2 installer selects an independent directory, leaving stock firmware intact.
+    wifi = list(modules.rglob('brcmfmac.ko'))
+    require(len(wifi) == 1 and b'alternative_fw_path' in wifi[0].read_bytes(),
+            'Expected brcmfmac module with alternative_fw_path support.')
     for directory in ['modules.d', 'modules-boot.d']:
         path = root / 'etc' / directory
         if path.exists():
@@ -73,9 +96,9 @@ def main():
         require(f'CONFIG_{option}=y\n' in config, f'Missing built-in capability: {option}')
     for option in REQUIRED:
         require(re.search(rf'^CONFIG_{option}=[ym]$', config, re.M), f'Missing capability: {option}')
-    require((boot / 'dtb/amlogic/meson-g12b-ugoos-am6.dtb').is_file(), 'AM6 DTB missing.')
+    lock = json.loads((helper / 'assets.lock.json').read_text())
+    verify_board(boot, lock)
     uenv = (boot / 'uEnv.txt').read_text()
-    require('FDT=/dtb/amlogic/meson-g12b-ugoos-am6.dtb\n' in uenv, 'Wrong active DTB.')
     require(f'root=UUID={root_uuid} ' in uenv and 'rootfstype=btrfs' in uenv,
             'Upstream root UUID/filesystem mismatch.')
     require(root_uuid in (root / 'etc/config/fstab').read_text(), 'Upstream fstab UUID mismatch.')
@@ -86,7 +109,7 @@ def main():
         require(fstab_text.count(before) == 1, f'Upstream fstab context changed: {option}')
         fstab_text = fstab_text.replace(before, f"option {option} '0'")
     fstab.write_text(fstab_text)
-    configure_modules(root, kernel)
+    configure_modules(root, kernel, lock)
     shutil.copyfile(helper / 'kmod', root / 'sbin/kmod')
     (root / 'sbin/kmod').chmod(0o755)
     for name in ['depmod', 'insmod', 'lsmod', 'modinfo', 'modprobe', 'rmmod']:
@@ -131,6 +154,8 @@ No eMMC installation, online kernel update, or first-run partitioning is supplie
 aml_autoscript executes saveenv: SD activation can alter persistent boot settings.
 Back up Android/eMMC and bootloader environment. First boot: isolated PC only,
 eth0 LAN 192.168.1.1 with DHCP server; never attach to a production LAN initially.
+LAN uses software IP TX checksums on meson8b-dwmac. Wi-Fi A2 firmware is opt-in:
+am6bplus-wifi-firmware --help. No SSID, password or external services are configured.
 '''
     with (root / 'etc/banner').open('a') as stream:
         stream.write(warning)
